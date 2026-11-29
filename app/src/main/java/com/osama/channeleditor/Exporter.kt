@@ -68,16 +68,19 @@ object Exporter {
 
     /**
      * تصدير ملف .bin (Sunplus db15S): نسخ بايتات الملف الأصلي مع
-     * استبدال أسماء القنوات في مواضعها، وحذف سجلات القنوات المحذوفة
-     * (92 بايت لكل سجل)، وتحديث عدّادي التلفزيون والراديو في الترويسة.
+     * استبدال أسماء القنوات المُعربة فقط في مواضعها (الأسماء غير
+     * المُغيَّرة تُنسخ بايتاتها الأصلية كما هي)، وحذف سجلات القنوات
+     * المحذوفة (حجم السجل المكتشف لكل موديل)، وتحديث عدّادي
+     * التلفزيون والراديو في الترويسة فقط إن كانت الترويسة موثوقة
+     * (ملفات بلا db15S مثل المنيو الذهبي لا تُحدَّث عدّاداتها).
      */
     fun exportBin(
         original: ByteArray,
         channels: List<Channel>,
-        origTvCount: Int,
-        origRadioCount: Int
+        binFile: BinParser.BinFile
     ): ByteArray {
         val byOffset = channels.associateBy { it.binOffset }
+        val stride = binFile.stride
         val out = java.io.ByteArrayOutputStream(original.size)
         var i = 0
         var removedTv = 0
@@ -87,27 +90,34 @@ object Exporter {
             if (ch != null && ch.binOffset >= 0) {
                 if (ch.removed) {
                     if (ch.binIsRadio) removedRadio++ else removedTv++
-                    i += BinParser.RECORD_SIZE
+                    i += stride
                     continue
                 }
-                // السجل مع الاسم الجديد في موضعه
                 out.write(original, i, BinParser.NAME_OFFSET)
-                out.write(BinParser.encodeName(ch.cleanName, ch.binUtf16))
+                if (ch.cleanName != ch.originalName) {
+                    // مُعربة/مُنظَّفة: تُكتب بترميز الملف نفسه
+                    out.write(
+                        BinParser.encodeName(ch.cleanName, ch.binUtf16, binFile.fileIsUtf8)
+                    )
+                } else {
+                    // غير مُغيَّرة: نسخ حقل الاسم الأصلي بايتاً ببايت
+                    out.write(original, i + BinParser.NAME_OFFSET, BinParser.NAME_FIELD)
+                }
                 out.write(
                     original,
                     i + BinParser.NAME_OFFSET + BinParser.NAME_FIELD,
-                    BinParser.RECORD_SIZE - BinParser.NAME_OFFSET - BinParser.NAME_FIELD
+                    stride - BinParser.NAME_OFFSET - BinParser.NAME_FIELD
                 )
-                i += BinParser.RECORD_SIZE
+                i += stride
             } else {
                 out.write(original[i].toInt())
                 i++
             }
         }
         val result = out.toByteArray()
-        if (result.size >= 28) {
-            BinParser.writeU32le(result, 12, (origTvCount - removedTv).coerceAtLeast(0))
-            BinParser.writeU32le(result, 16, (origRadioCount - removedRadio).coerceAtLeast(0))
+        if (binFile.headerTrusted && result.size >= 28) {
+            BinParser.writeU32le(result, 12, (binFile.headerTv - removedTv).coerceAtLeast(0))
+            BinParser.writeU32le(result, 16, (binFile.headerRadio - removedRadio).coerceAtLeast(0))
         }
         return result
     }

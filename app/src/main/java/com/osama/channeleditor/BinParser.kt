@@ -2,40 +2,59 @@ package com.osama.channeleditor
 
 /**
  * ملفات .bin لرسيفرات Sunplus — صيغة db15S
- * (ملفات القنوات الشهرية: داكي، فانيلا، أوميجا، ستار نت، تايجر...)
+ * (ملفات القنوات الشهرية: داكي، فانيلا، أوميجا، ستار نت، تايجر، رد لاين...)
  *
- * البنية المثبتة بالفحص:
- * - ترويسة 28 بايت: "db15S" ثم عدّادات (LE u32):
+ * البنية المثبتة بالفحص على 42 ملفاً حقيقياً:
+ * - الترويسة 28 بايت (إن وجدت): "db15S" ثم عدّادات (LE u32):
  *   [8]=عدد الترددات، [12]=عدد قنوات التلفزيون، [16]=عدد قنوات الراديو،
- *   [20]=عدد الأقمار، [24]=ثابت 2590
- * - جدول الأقمار: سجل 32 أو 36 بايت، يبدأ بـ 0x02، الاسم windows-1256
- *   مع تطويل، الموقع المداري u32 عند +20، والعلامة 16 26 68 29 عند +24
- * - جدول الترددات: سجل 36 بايت (الاسم + التردد MHz عند +16)
- * - جدول القنوات: سجل 92 بايت يبدأ بـ 11 01 (تلفزيون) أو 11 02 (راديو)،
- *   والاسم حقل 32 بايت عند +2: إما أحادي البايت (ASCII أو windows-1256،
- *   والأسماء العربية تبدأ ببايت 0x02) أو UTF-16LE
- * - قسم القنوات في نهاية الملف: يبدأ عند (حجم الملف - (تلفزيون+راديو) × 92)
+ *   [20]=عدد الأقمار، [24]=ثابت 2590. بعض الملفات (المنيو الذهبي) بلا
+ *   ترويسة db15S — عدّاداتها غير موثوقة ولا تُحدَّث عند التصدير.
+ * - جدول الأقمار: يبدأ بـ 0x02، الاسم ISO-8859-6 أو UTF-8 مع تطويل،
+ *   الموقع المداري u32 عند +20، والعلامة 16 26 68 29 عند +24.
+ * - جدول القنوات: سجل = [علامة][01 تلفزيون / 02 راديو][اسم 32 بايت][ذيل]،
+ *   والاسم يبدأ عند +2. حجم السجل والعلامة يختلفان حسب موديل الرسيفر
+ *   (يُكتشفان تلقائياً بمسح أطول سلسلة سجلات تنتهي بنهاية الملف):
+ *   88/0x01: أوميجا، ستار نت، فانيلا الجديد، المنيو الرمادي والذهبي
+ *   92/0x11: داكي DK-1506g — 92/0x01: فانيلا القديم، HSP_V3_EG
+ *   96: مالتي ستريم 1، HSP_V3_JD — 100: مالتي ستريم 2
+ *   104: مالتي ستريم 3، رد لاين — 120: مالتي ستريم 4
+ * - ترميز الأسماء: الأسماء العربية أحادية البايت بـ ISO-8859-6
+ *   (ليست windows-1256 — فهي تُظهر الأسماء مشوّهة)، وبعضها UTF-16LE
+ *   (بادئة 11 00)، وملفات رد لاين UTF-8. حقل الاسم قد يبدأ ببايت
+ *   أو أكثر من بايتات العلامة (< 0x20) تُزال عند العرض.
+ * - ملفات الكومبو (DK_Combo، HSP_Combo، 2507l، RedLine القديم) لها
+ *   بنية مختلفة ولا يدعمها هذا الإصدار بعد.
  */
 object BinParser {
 
-    const val RECORD_SIZE = 92
     const val NAME_FIELD = 32
     const val NAME_OFFSET = 2
 
     private val MAGIC = "db15S".toByteArray(Charsets.US_ASCII)
     private val SAT_MARKER = byteArrayOf(0x16, 0x26, 0x68, 0x29)
+    private val ARABIC_CHARSET = Charset.forName("ISO-8859-6")
+    private val STRIDES = intArrayOf(88, 92, 96, 100, 104, 120)
+    private val MARKERS = intArrayOf(0x01, 0x11)
 
-    data class DecodedName(val text: String, val utf16: Boolean)
+    data class DecodedName(val text: String, val utf16: Boolean, val utf8: Boolean)
+    data class Layout(val count: Int, val stride: Int, val marker: Int, val start: Int)
     data class BinFile(
         val channels: List<Channel>,
         val satellites: List<String>,
         val tvCount: Int,
         val radioCount: Int,
-        val bytes: ByteArray
+        val bytes: ByteArray,
+        val stride: Int,
+        val marker: Int,
+        val headerTrusted: Boolean,
+        val headerTv: Int,
+        val headerRadio: Int,
+        val fileIsUtf8: Boolean
     )
 
     fun isBin(bytes: ByteArray): Boolean =
-        bytes.size >= 28 && bytes.copyOfRange(0, 5).contentEquals(MAGIC)
+        bytes.size >= 28 &&
+            (bytes.copyOfRange(0, 5).contentEquals(MAGIC) || detectLayout(bytes) != null)
 
     fun u32le(b: ByteArray, off: Int): Int =
         (b[off].toInt() and 0xFF) or
@@ -50,8 +69,39 @@ object BinParser {
         b[off + 3] = ((value ushr 24) and 0xFF).toByte()
     }
 
-    /** هل حقل الاسم مخزّن UTF-16LE؟ (حرف + بايت 0x00 متناوباً) */
+    /**
+     * اكتشاف تخطيط سجلات القنوات: أطول سلسلة سجلات متتالية
+     * (علامة + نوع 01/02) تنتهي تماماً بنهاية الملف.
+     * يعيد null إن لم توجد سلسلة من 3 سجلات على الأقل.
+     */
+    fun detectLayout(bytes: ByteArray): Layout? {
+        var best: Layout? = null
+        for (stride in STRIDES) {
+            for (marker in MARKERS) {
+                var n = 0
+                var pos = bytes.size - stride
+                while (pos >= 0 &&
+                    (bytes[pos].toInt() and 0xFF) == marker &&
+                    (bytes[pos + 1].toInt() and 0xFF) in 1..2
+                ) {
+                    n++
+                    pos -= stride
+                }
+                if (n >= 3 && (best == null || n > best.count)) {
+                    best = Layout(n, stride, marker, pos + stride)
+                }
+            }
+        }
+        return best
+    }
+
+    /** هل حقل الاسم مخزّن UTF-16LE؟ أسماء UTF-16LE في هذه الملفات
+     * تبدأ دائماً ببادئة 11 00 — وهذا هو الكشف الموثوق، لأن فحص
+     * التناوب (حرف + 0x00) يفشل مع الحروف العربية UTF-16LE
+     * (بايتها العالي 0x06 لا 0x00)، فيُقرأ الاسم العربي المُعاد
+     * ترميزه خطأً عند إعادة التحليل. */
     private fun isUtf16(field: ByteArray): Boolean {
+        if (field.size >= 2 && field[0] == 0x11.toByte() && field[1] == 0.toByte()) return true
         var pairs = 0
         for (i in 0 until NAME_FIELD step 2) {
             val lo = field[i].toInt() and 0xFF
@@ -63,6 +113,37 @@ object BinParser {
         return pairs >= 2
     }
 
+    /** فك اسم أحادي البايت: جرّب UTF-8 أولاً (رد لاين)، ثم ISO-8859-6 */
+    private fun decodeSingleByte(raw: ByteArray): DecodedName {
+        var b = raw
+        val nul = b.indexOf(0.toByte())
+        if (nul >= 0) b = b.copyOfRange(0, nul)
+        // إزالة كل بايتات العلامة في بداية الحقل (< 0x20)
+        var start = 0
+        while (start < b.size && (b[start].toInt() and 0xFF) < 0x20) start++
+        if (start > 0) b = b.copyOfRange(start, b.size)
+        if (b.isEmpty()) return DecodedName("", false, false)
+        // UTF-8 صالح؟ (أسماء رد لاين العربية UTF-8؛ أسماء ISO-8859-6
+        // العربية تفشل في فك UTF-8 الصارم فتسقط للفرع التالي)
+        try {
+            val text = String(b, Charsets.UTF_8)
+            if (text.none { it.code < 0x20 || it == '\uFFFD' }) {
+                val hasNonAscii = text.any { it.code >= 0x80 }
+                return DecodedName(text.trim(), false, hasNonAscii)
+            }
+        } catch (_: Exception) {
+            // ليس UTF-8 — أكمل إلى ISO-8859-6
+        }
+        val text = try {
+            String(b, ARABIC_CHARSET)
+        } catch (_: Exception) {
+            String(b, Charsets.US_ASCII)
+        }
+        // تنظيف: إزالة رموز التحكم وعلامة الاستبدال من البايتات غير المعرّفة
+        val clean = text.filter { it.code >= 0x20 && it != '\uFFFD' }.trim()
+        return DecodedName(clean, false, false)
+    }
+
     /** فك اسم قناة من حقل 32 بايت */
     fun decodeName(field: ByteArray): DecodedName {
         if (isUtf16(field)) {
@@ -72,48 +153,42 @@ object BinParser {
             var text = String(field.copyOfRange(0, end), Charsets.UTF_16LE).trim()
             // أسماء UTF-16LE تبدأ ببادئة 0x11 0x00 في الملف — تُزال للعرض
             if (text.startsWith('\u0011')) text = text.substring(1)
-            return DecodedName(text, true)
+            val clean = text.filter { it.code >= 0x20 && it != '\uFFFD' }.trim()
+            return DecodedName(clean, true, false)
         }
-        // أحادي البايت: إزالة الأصفار اللاحقة وبادئة 0x02 للأسماء العربية
-        var raw = field
-        val nul = raw.indexOf(0.toByte())
-        if (nul >= 0) raw = raw.copyOfRange(0, nul)
-        if (raw.isNotEmpty() && raw[0] == 0x02.toByte()) raw = raw.copyOfRange(1, raw.size)
-        val text = try {
-            String(raw, Charset.forName("windows-1256")).trim()
-        } catch (_: Exception) {
-            String(raw, Charsets.US_ASCII).trim()
-        }
-        return DecodedName(text, false)
-    }
-
-    /** هل النص اسم معقول لقناة؟ (يستبعد الإيجابيات الكاذبة عند المسح) */
-    private fun plausibleName(field: ByteArray): Boolean {
-        val d = decodeName(field)
-        val t = d.text
-        if (t.isEmpty() || t.length > 30) return false
-        // لا رموز تحكم داخل الاسم
-        if (t.any { it.code < 0x20 }) return false
-        return true
+        return decodeSingleByte(field)
     }
 
     /**
-     * ترميز اسم جديد في حقل 32 بايت بنفس ترميز الاسم الأصلي.
-     * الأسماء العربية أحادية البايت تُكتب ببادئة 0x02 كما في الملف الأصلي.
+     * ترميز اسم جديد في حقل 32 بايت بنفس ترميز الملف.
+     * utf16: بادئة 0x11 0x00 ثم UTF-16LE (15 حرفاً كحد أقصى).
+     * utf8 (رد لاين): UTF-8 بلا بادئة، مع قصّ عند حدود الحروف ليتسع في 32 بايتاً.
+     * غير ذلك: الأسماء العربية بـ ISO-8859-6 مع بادئة 0x02، واللاتينية ASCII.
      */
-    fun encodeName(text: String, utf16: Boolean): ByteArray {
+    fun encodeName(text: String, utf16: Boolean, utf8: Boolean): ByteArray {
         val field = ByteArray(NAME_FIELD)
         if (utf16) {
-            // بادئة 0x11 0x00 كما في الملف الأصلي، ثم الاسم UTF-16LE (15 حرفاً كحد أقصى)
             val b = text.take(15).toByteArray(Charsets.UTF_16LE)
             field[0] = 0x11
             field[1] = 0x00
             b.copyInto(field, 2, 0, minOf(b.size, NAME_FIELD - 2))
+        } else if (utf8) {
+            // قصّ حسب البايتات مع عدم كسر حرف متعدد البايتات
+            var used = 0
+            var end = 0
+            for (ch in text) {
+                val bl = ch.toString().toByteArray(Charsets.UTF_8).size
+                if (used + bl > NAME_FIELD) break
+                used += bl
+                end++
+            }
+            val b = text.take(end).toByteArray(Charsets.UTF_8)
+            b.copyInto(field, 0, 0, minOf(b.size, NAME_FIELD))
         } else {
             val isArabic = text.any { it in '\u0600'..'\u06FF' }
             val raw: ByteArray = if (isArabic) {
                 val b = try {
-                    text.toByteArray(Charset.forName("windows-1256"))
+                    text.toByteArray(ARABIC_CHARSET)
                 } catch (_: Exception) {
                     text.toByteArray(Charsets.US_ASCII)
                 }
@@ -140,11 +215,8 @@ object BinParser {
                 if (start >= 0 && bytes[start] == 0x02.toByte()) {
                     val orbital = u32le(bytes, start + 20)
                     val nameField = bytes.copyOfRange(start + 1, start + 17)
-                    val name = try {
-                        String(nameField, Charset.forName("windows-1256"))
-                            .replace("ـ", "").trim()
-                            .split(0.toChar())[0].trim()
-                    } catch (_: Exception) { "" }
+                    val name = decodeSingleByte(nameField).text
+                        .replace("ـ", "").trim()
                     if (orbital in 1..3600 && name.length >= 3) {
                         out.putIfAbsent(orbital, name)
                     }
@@ -157,77 +229,31 @@ object BinParser {
         return out.values.toList()
     }
 
-    /** بداية قسم القنوات: من العدّادات، مع تحقق، ثم مسح احتياطي */
-    private fun channelSectionStart(bytes: ByteArray, tv: Int, radio: Int): Int {
-        val total = tv + radio
-        if (total > 0) {
-            val start = bytes.size - total * RECORD_SIZE
-            if (start >= 28 && start + RECORD_SIZE <= bytes.size) {
-                val p0 = bytes[start].toInt() and 0xFF
-                val p1 = bytes[start + 1].toInt() and 0xFF
-                val p2 = bytes[start + RECORD_SIZE].toInt() and 0xFF
-                if (p0 == 0x11 && (p1 == 0x01 || p1 == 0x02) &&
-                    plausibleName(bytes.copyOfRange(start + NAME_OFFSET, start + NAME_OFFSET + NAME_FIELD)) &&
-                    p2 == 0x11
-                ) {
-                    return start
-                }
-            }
-        }
-        // احتياطي: أطول سلسلة سجلات متتالية بفارق 92 بايت
-        var bestStart = -1
-        var bestLen = 0
-        var i = 0
-        while (i + RECORD_SIZE <= bytes.size) {
-            val p0 = bytes[i].toInt() and 0xFF
-            val p1 = bytes[i + 1].toInt() and 0xFF
-            if (p0 == 0x11 && (p1 == 0x01 || p1 == 0x02) &&
-                plausibleName(bytes.copyOfRange(i + NAME_OFFSET, i + NAME_OFFSET + NAME_FIELD))
-            ) {
-                var len = 1
-                var j = i + RECORD_SIZE
-                while (j + RECORD_SIZE <= bytes.size) {
-                    val q0 = bytes[j].toInt() and 0xFF
-                    val q1 = bytes[j + 1].toInt() and 0xFF
-                    if (q0 != 0x11 || (q1 != 0x01 && q1 != 0x02)) break
-                    if (!plausibleName(bytes.copyOfRange(j + NAME_OFFSET, j + NAME_OFFSET + NAME_FIELD))) break
-                    len++
-                    j += RECORD_SIZE
-                }
-                if (len >= 3 && len > bestLen) {
-                    bestLen = len
-                    bestStart = i
-                    i = j
-                } else {
-                    i++
-                }
-            } else {
-                i++
-            }
-        }
-        return bestStart
-    }
-
     /** تحليل ملف .bin كامل — يعيد null إن لم يكن ملف قنوات Sunplus صالحاً */
     fun parse(bytes: ByteArray): BinFile? {
-        if (!isBin(bytes)) return null
-        val tv = u32le(bytes, 12)
-        val radio = u32le(bytes, 16)
-        if (tv <= 0 || tv > 20000 || radio < 0 || radio > 5000) return null
-        val start = channelSectionStart(bytes, tv, radio)
-        if (start < 0) return null
+        val layout = detectLayout(bytes) ?: return null
+        val hasMagic = bytes.size >= 28 && bytes.copyOfRange(0, 5).contentEquals(MAGIC)
+        val headerTv = if (hasMagic) u32le(bytes, 12) else -1
+        val headerRadio = if (hasMagic) u32le(bytes, 16) else -1
+        // الترويسة موثوقة فقط إن كانت db15S وعدّاداتها تطابق السلسلة المكتشفة
+        val headerTrusted = hasMagic && headerTv + headerRadio == layout.count
         val satellites = parseSatellites(bytes)
         val satName = if (satellites.size == 1) satellites[0] else "كل الأقمار"
         val channels = mutableListOf<Channel>()
-        val total = tv + radio
-        var off = start
+        var fileIsUtf8 = false
+        var tvCount = 0
+        var radioCount = 0
+        var off = layout.start
         var read = 0
-        while (read < total && off + RECORD_SIZE <= bytes.size) {
+        while (read < layout.count && off + layout.stride <= bytes.size) {
             val p0 = bytes[off].toInt() and 0xFF
             val p1 = bytes[off + 1].toInt() and 0xFF
-            if (p0 != 0x11 || (p1 != 0x01 && p1 != 0x02)) break
+            if (p0 != layout.marker || (p1 != 0x01 && p1 != 0x02)) break
+            val isRadio = p1 == 0x02
+            if (isRadio) radioCount++ else tvCount++
             val field = bytes.copyOfRange(off + NAME_OFFSET, off + NAME_OFFSET + NAME_FIELD)
             val decoded = decodeName(field)
+            if (decoded.utf8) fileIsUtf8 = true
             if (decoded.text.isNotEmpty()) {
                 channels.add(
                     Channel(
@@ -240,14 +266,18 @@ object BinParser {
                         nameLine = -1,
                         binOffset = off,
                         binUtf16 = decoded.utf16,
-                        binIsRadio = p1 == 0x02
+                        binIsRadio = isRadio
                     )
                 )
             }
-            off += RECORD_SIZE
+            off += layout.stride
             read++
         }
         if (channels.isEmpty()) return null
-        return BinFile(channels, satellites, tv, radio, bytes)
+        return BinFile(
+            channels, satellites, tvCount, radioCount, bytes,
+            layout.stride, layout.marker, headerTrusted,
+            headerTv, headerRadio, fileIsUtf8
+        )
     }
 }

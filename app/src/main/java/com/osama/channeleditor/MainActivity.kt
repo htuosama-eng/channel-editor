@@ -30,8 +30,7 @@ class MainActivity : AppCompatActivity() {
 
     private var originalLines: List<String> = emptyList()
     private var originalBytes: ByteArray? = null
-    private var binTvCount: Int = 0
-    private var binRadioCount: Int = 0
+    private var binFile: BinParser.BinFile? = null
     private var format: FileFormat = FileFormat.UNKNOWN
     private var allChannels: List<Channel> = emptyList()
     private var removedNames: List<String> = emptyList()
@@ -137,8 +136,7 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread {
                         originalBytes = bytes
                         originalLines = emptyList()
-                        binTvCount = bin.tvCount
-                        binRadioCount = bin.radioCount
+                        binFile = bin
                         format = FileFormat.BIN
                         allChannels = bin.channels
                         processed = false
@@ -163,6 +161,7 @@ class MainActivity : AppCompatActivity() {
                 val (fmt, channels) = Parsers.parse(lines)
                 runOnUiThread {
                     originalBytes = null
+                    binFile = null
                     originalLines = lines
                     format = fmt
                     allChannels = channels
@@ -292,8 +291,8 @@ class MainActivity : AppCompatActivity() {
             }
             val stem = if (dot > 0) base.substring(0, dot) else base
             val fileName = "${stem}_clean_$stamp$ext"
-            val bytes: ByteArray = if (format == FileFormat.BIN && originalBytes != null) {
-                Exporter.exportBin(originalBytes!!, allChannels, binTvCount, binRadioCount)
+            val bytes: ByteArray = if (format == FileFormat.BIN && originalBytes != null && binFile != null) {
+                Exporter.exportBin(originalBytes!!, allChannels, binFile!!)
             } else {
                 Exporter.export(format, originalLines, allChannels)
                     .joinToString("\n").toByteArray(Charsets.UTF_8)
@@ -406,8 +405,8 @@ class MainActivity : AppCompatActivity() {
     private fun saveTo(uri: Uri) {
         Thread {
             try {
-                if (format == FileFormat.BIN && originalBytes != null) {
-                    val bytes = Exporter.exportBin(originalBytes!!, allChannels, binTvCount, binRadioCount)
+                if (format == FileFormat.BIN && originalBytes != null && binFile != null) {
+                    val bytes = Exporter.exportBin(originalBytes!!, allChannels, binFile!!)
                     contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
                 } else {
                     val outLines = Exporter.export(format, originalLines, allChannels)
