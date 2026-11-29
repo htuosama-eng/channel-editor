@@ -1,7 +1,7 @@
 package com.osama.channeleditor
 
 /** صيغة ملف القنوات */
-enum class FileFormat { LAMEDB, M3U, TEXT, UNKNOWN }
+enum class FileFormat { LAMEDB, M3U, TEXT, BIN, UNKNOWN }
 
 /** قناة واحدة من ملف القنوات */
 data class Channel(
@@ -19,7 +19,13 @@ data class Channel(
     val groupTitle: String = "",
     var removed: Boolean = false,
     var arabized: Boolean = false,
-    var transliterated: Boolean = false
+    var transliterated: Boolean = false,
+    /** ملفات .bin فقط: إزاحة بايت سجل القناة (92 بايت) داخل الملف */
+    val binOffset: Int = -1,
+    /** ملفات .bin فقط: الاسم الأصلي مخزّن UTF-16LE */
+    val binUtf16: Boolean = false,
+    /** ملفات .bin فقط: قناة راديو (البادئة 11 02) */
+    val binIsRadio: Boolean = false
 )
 
 /** نتيجة المعالجة الكاملة */
