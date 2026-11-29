@@ -10,41 +10,36 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - uses: actions/checkout@v4
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
-
       - name: Build debug APK
         run: gradle assembleDebug
-
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: app-debug
           path: app/build/outputs/apk/debug/app-debug.apk
-
-      - name: Publish release v1.0
+      - name: Publish release v1.1
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0
-          name: محرر القنوات v1.0
+          tag_name: v1.1
+          name: محرر القنوات v1.1
           body: |
-            محرر قنوات التلفزيون للريسيفر:
-            - يفتح ملف القنوات من الريسيفر (lamedb لإنيغما2، أو m3u، أو txt).
+            محرر قنوات التلفزيون للريسيفر v1.1:
+            - يفتح ملف القنوات من الريسيفر (lamedb لإنيغما2، أو m3u، أو txt، أو ملفات .bin لرسيفرات Sunplus).
             - يعرّب أسماء القنوات على جميع الأقمار (قاموس للقنوات المشهورة + تحويل لاتيني).
             - يحذف القنوات الإباحية / للكبار تلقائياً.
             - يحسّن الخط للريسيفر: تنظيف التشكيل والتطويل، وخط عربي واضح داخل التطبيق.
             - يعرض القنوات حسب القمر مع بحث، ثم يحفظ الملف النظيف بنفس الصيغة الأصلية.
-            ملاحظة: كل بناء يوقّع بمفتاح debug جديد — احذف النسخة القديمة قبل تثبيت هذه النسخة.
+            - جديد في v1.1: دعم ملفات .bin (داكي، فانيلا، أوميجا، ستار نت، تايجر، رد لاين، المنيو الرمادي والذهبي) + سجل عمليات يحفظ ما عمله التطبيق + حفظ تلقائي للملف النظيف في التنزيلات/ChannelEditor.
+            ملاحظة: ملفات الكومبو غير مدعومة بعد. وكل بناء يوقّع بمفتاح debug جديد — احذف النسخة القديمة قبل تثبيت هذه النسخة.
           files: app/build/outputs/apk/debug/app-debug.apk
