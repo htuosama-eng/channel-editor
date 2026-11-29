@@ -66,6 +66,52 @@ object Exporter {
     fun exportText(channels: List<Channel>): List<String> =
         channels.filter { !it.removed }.map { it.cleanName }
 
+    /**
+     * تصدير ملف .bin (Sunplus db15S): نسخ بايتات الملف الأصلي مع
+     * استبدال أسماء القنوات في مواضعها، وحذف سجلات القنوات المحذوفة
+     * (92 بايت لكل سجل)، وتحديث عدّادي التلفزيون والراديو في الترويسة.
+     */
+    fun exportBin(
+        original: ByteArray,
+        channels: List<Channel>,
+        origTvCount: Int,
+        origRadioCount: Int
+    ): ByteArray {
+        val byOffset = channels.associateBy { it.binOffset }
+        val out = java.io.ByteArrayOutputStream(original.size)
+        var i = 0
+        var removedTv = 0
+        var removedRadio = 0
+        while (i < original.size) {
+            val ch = byOffset[i]
+            if (ch != null && ch.binOffset >= 0) {
+                if (ch.removed) {
+                    if (ch.binIsRadio) removedRadio++ else removedTv++
+                    i += BinParser.RECORD_SIZE
+                    continue
+                }
+                // السجل مع الاسم الجديد في موضعه
+                out.write(original, i, BinParser.NAME_OFFSET)
+                out.write(BinParser.encodeName(ch.cleanName, ch.binUtf16))
+                out.write(
+                    original,
+                    i + BinParser.NAME_OFFSET + BinParser.NAME_FIELD,
+                    BinParser.RECORD_SIZE - BinParser.NAME_OFFSET - BinParser.NAME_FIELD
+                )
+                i += BinParser.RECORD_SIZE
+            } else {
+                out.write(original[i].toInt())
+                i++
+            }
+        }
+        val result = out.toByteArray()
+        if (result.size >= 28) {
+            BinParser.writeU32le(result, 12, (origTvCount - removedTv).coerceAtLeast(0))
+            BinParser.writeU32le(result, 16, (origRadioCount - removedRadio).coerceAtLeast(0))
+        }
+        return result
+    }
+
     fun export(format: FileFormat, originalLines: List<String>, channels: List<Channel>): List<String> {
         return when (format) {
             FileFormat.LAMEDB -> exportLamedb(originalLines, channels)
@@ -77,6 +123,7 @@ object Exporter {
     fun defaultFileName(format: FileFormat): String = when (format) {
         FileFormat.LAMEDB -> "channels_clean.lamedb"
         FileFormat.M3U -> "channels_clean.m3u"
+        FileFormat.BIN -> "channels_clean.bin"
         else -> "channels_clean.txt"
     }
 }
