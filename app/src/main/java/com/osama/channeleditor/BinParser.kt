@@ -1,5 +1,7 @@
 package com.osama.channeleditor
 
+import java.nio.charset.Charset
+
 /**
  * ملفات .bin لرسيفرات Sunplus — صيغة db15S
  * (ملفات القنوات الشهرية: داكي، فانيلا، أوميجا، ستار نت، تايجر، رد لاين...)
