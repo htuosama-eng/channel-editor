@@ -133,6 +133,15 @@
         android:text="معالجة القنوات"
         android:textSize="16sp" />
 
+    <!-- سجل العمليات -->
+    <Button
+        android:id="@+id/btnHistory"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="سجل العمليات (ما حفظه التطبيق)"
+        android:textSize="14sp" />
+
     <!-- الإحصائيات -->
     <LinearLayout
         android:layout_width="match_parent"
@@ -147,7 +156,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:fontFamily="@font/noto_naskh_arabic"
-            android:text="افتح ملف قنوات من الريسيفر (lamedb أو m3u أو txt) لبدء المعالجة."
+            android:text="افتح ملف قنوات من الريسيفر (bin لرسيفرات Sunplus، أو lamedb أو m3u أو txt) لبدء المعالجة."
             android:textColor="#333333"
             android:textSize="14sp" />
     </LinearLayout>
